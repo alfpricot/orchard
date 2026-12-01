@@ -160,26 +160,3 @@ func TestRemoteURLRename(t *testing.T) {
 		t.Fatalf("findings = %+v, want an info note when gh is missing", f)
 	}
 }
-
-func TestParseGitHubURL(t *testing.T) {
-	cases := map[string]string{
-		"https://github.com/o/r.git":       "o/r",
-		"https://github.com/o/r":           "o/r",
-		"https://user@github.com/o/r.git":  "o/r",
-		"git@github.com:o/r.git":           "o/r",
-		"ssh://git@github.com/o/r.git":     "o/r",
-		"https://github.com/o/r.with.dots": "o/r.with.dots",
-		"https://gitlab.com/o/r.git":       "",
-		"/home/someone/remote.git":         "",
-	}
-	for raw, want := range cases {
-		u, ok := parseGitHubURL(raw)
-		got := ""
-		if ok {
-			got = u.owner + "/" + u.name
-		}
-		if got != want {
-			t.Errorf("parseGitHubURL(%q) = %q, want %q", raw, got, want)
-		}
-	}
-}

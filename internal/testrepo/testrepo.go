@@ -69,7 +69,7 @@ func Clone(t *testing.T, remote, parent, name string) string {
 // Commit adds a file named after msg and commits it.
 func Commit(t *testing.T, dir, msg string) string {
 	t.Helper()
-	name := strings.ReplaceAll(msg, " ", "-") + ".txt"
+	name := strings.NewReplacer(" ", "-", "/", "-").Replace(msg) + ".txt"
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(msg+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}

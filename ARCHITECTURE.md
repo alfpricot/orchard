@@ -6,15 +6,14 @@ All git work goes through the `git` executable rather than a git library, so orc
 
 ## What orchard is not
 
-- It isn't a branch cleaner. Deleting merged branches and worktrees is planned as its own command, with its own safety rules.
-- It never switches the checked-out branch, rewrites history, or force-moves a ref. `sync` only fast-forwards.
+- It never switches the checked-out branch, rewrites history, or force-moves a ref: `sync` only fast-forwards, and the only thing that deletes anything is `clean --apply`.
 - It isn't a service. It runs once per invocation.
 
 ## Major components
 
 ### [cmd/orchard](cmd/orchard)
 
-The entry point. It parses the `status`, `sync`, `doctor`, and `version` subcommands and their flags, resolves the workspace folder, loads the settings file, discovers the repositories, runs the command across them, and picks the exit code: `0` for success, `1` when a repository failed or `doctor` warned, and `2` for a usage error.
+The entry point. It parses the `status`, `sync`, `doctor`, `clean`, `exec`, and `version` subcommands and their flags, resolves the workspace folder, loads the settings file, discovers the repositories, runs the command across them, and picks the exit code: `0` for success, `1` when a repository failed or `doctor` warned, and `2` for a usage error.
 
 The workspace folder is `--root` when given. Otherwise, when the current folder is inside a repository, it is the parent of that repository's main checkout, found through `git rev-parse --git-common-dir`, so a linked worktree parked inside its repository resolves to the same workspace. Otherwise it is the current folder.
 
@@ -29,6 +28,14 @@ Runs git in a directory. It strips `GIT_DIR`, `GIT_WORK_TREE`, and the other var
 ### [internal/repoinfo](internal/repoinfo)
 
 The shared reads: current branch, dirty state, the remote's live default branch (`git ls-remote --symref origin HEAD`), the cached `origin/HEAD`, ahead/behind counts, ancestry, upstream, and which worktree has a branch checked out.
+
+### [internal/cleaner](internal/cleaner)
+
+`clean`'s planner and executor. It decides whether a branch is done (an ancestor of the default branch; a squash merge, found by building a throwaway commit holding the branch's tree on its merge base and asking `git cherry` whether an equivalent patch is upstream; or at the default branch with its upstream gone), removes clean linked worktrees before their branches, and walks `.worktrees/` for folders git no longer has registered. The open pull request lookup is a function argument (`GHOpenPRs` in production, a fake in tests), and any error from it makes the whole repository keep everything.
+
+### [internal/execer](internal/execer)
+
+Runs one user command in a repository folder without a shell, with the repository-pinning git variables removed but the user's locale and prompts left alone.
 
 ### [internal/status](internal/status), [internal/syncer](internal/syncer), [internal/doctor](internal/doctor)
 
