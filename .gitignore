@@ -1,0 +1,7 @@
+# Build output
+/bin/
+
+# Test artifacts
+coverage.out
+*.test
+
