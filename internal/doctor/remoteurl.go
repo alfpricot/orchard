@@ -5,9 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"regexp"
 	"strings"
 
+	"github.com/alfpricot/orchard/internal/ghurl"
 	"github.com/alfpricot/orchard/internal/repoinfo"
 	"github.com/alfpricot/orchard/internal/workspace"
 )
@@ -36,29 +36,6 @@ func GHLookup(ctx context.Context, owner, name string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// githubURL is a parsed GitHub remote URL, keeping its form so a rewrite
-// uses the same transport.
-type githubURL struct {
-	prefix string // everything before owner/name
-	owner  string
-	name   string
-	suffix string // ".git" or ""
-}
-
-var githubURLPattern = regexp.MustCompile(`^((?:https?://(?:[^@/]+@)?github\.com/)|(?:ssh://git@github\.com/)|(?:git@github\.com:))([^/]+)/([^/]+?)(\.git)?/?$`)
-
-func parseGitHubURL(raw string) (githubURL, bool) {
-	m := githubURLPattern.FindStringSubmatch(strings.TrimSpace(raw))
-	if m == nil {
-		return githubURL{}, false
-	}
-	return githubURL{prefix: m[1], owner: m[2], name: m[3], suffix: m[4]}, true
-}
-
-func (u githubURL) with(fullName string) string {
-	return u.prefix + fullName + u.suffix
-}
-
 func checkRemoteURL(ctx context.Context, r workspace.Repo, lookup Lookup) []Finding {
 	if lookup == nil {
 		return nil
@@ -67,19 +44,19 @@ func checkRemoteURL(ctx context.Context, r workspace.Repo, lookup Lookup) []Find
 	if err != nil {
 		return []Finding{{Check: CheckRemote, Severity: Warn, Message: "no origin remote: " + err.Error()}}
 	}
-	u, ok := parseGitHubURL(raw)
+	u, ok := ghurl.Parse(raw)
 	if !ok {
 		return nil
 	}
-	current, err := lookup(ctx, u.owner, u.name)
+	current, err := lookup(ctx, u.Owner, u.Name)
 	if err != nil {
 		return []Finding{{Check: CheckGitHubLooks, Severity: Info, Message: "skipped the remote-url check: " + err.Error()}}
 	}
-	have := u.owner + "/" + u.name
+	have := u.Slug()
 	if current == "" || current == have {
 		return nil
 	}
-	args := []string{"remote", "set-url", repoinfo.Remote, u.with(current)}
+	args := []string{"remote", "set-url", repoinfo.Remote, u.With(current)}
 	f := Finding{
 		Check:   CheckRemoteURL,
 		Fix:     "git " + strings.Join(args, " "),

@@ -49,17 +49,23 @@ func ExitCode(err error) int {
 	return -1
 }
 
-// Env returns the environment git commands run with: the current process's
-// environment minus the repository-pinning variables, with prompts off so a
-// missing credential fails instead of waiting for input.
-func Env() []string {
-	env := make([]string, 0, len(os.Environ())+2)
+// CleanEnv returns the current process's environment minus the variables
+// that pin git to one repository.
+func CleanEnv() []string {
+	env := make([]string, 0, len(os.Environ()))
 	for _, kv := range os.Environ() {
 		if !hasAnyPrefix(kv, leakedEnv) {
 			env = append(env, kv)
 		}
 	}
-	return append(env, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	return env
+}
+
+// Env returns the environment orchard's own git commands run with: CleanEnv,
+// with prompts off so a missing credential fails instead of waiting for
+// input, and the C locale so output parsing is stable.
+func Env() []string {
+	return append(CleanEnv(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
 }
 
 func hasAnyPrefix(s string, prefixes []string) bool {
@@ -73,9 +79,14 @@ func hasAnyPrefix(s string, prefixes []string) bool {
 
 // Run runs git with args in dir and returns its trimmed stdout.
 func Run(ctx context.Context, dir string, args ...string) (string, error) {
+	return RunEnv(ctx, dir, nil, args...)
+}
+
+// RunEnv is Run with extra environment variables (KEY=value) on top of Env.
+func RunEnv(ctx context.Context, dir string, extra []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
-	cmd.Env = Env()
+	cmd.Env = append(Env(), extra...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

@@ -1,6 +1,6 @@
 # orchard
 
-orchard works across every git repository in a workspace folder: one command shows where each checkout stands, brings each local default branch up to date, or finds the setup problems that make later git and GitHub commands fail.
+orchard works across every git repository in a workspace folder: one command shows where each checkout stands, brings each local default branch up to date, finds the setup problems that make later git and GitHub commands fail, clears away branches and worktrees whose work has landed, or runs a command in every repository.
 
 It is a single Go binary with no dependencies beyond `git` on `PATH`, and it runs on Linux and Windows. The `doctor` command's remote-URL check also uses the GitHub CLI (`gh`) when it is installed.
 
@@ -28,6 +28,9 @@ orchard sync                   # fetch, then fast-forward each local default bra
 orchard sync --dry-run         # say what sync would do, move nothing
 orchard doctor                 # find setup problems and print the fix for each
 orchard doctor --fix           # also apply the safe metadata fixes
+orchard clean                  # list merged branches, their worktrees, and leftover folders
+orchard clean --apply          # remove them
+orchard exec -- git status -s  # run a command in every repository
 orchard status --repo api,web  # only some repositories
 orchard status --json          # machine-readable output
 ```
@@ -67,9 +70,35 @@ It also repoints a stale `refs/remotes/origin/HEAD` at the real default branch.
 
 `--fix` only applies fixes that change remote metadata. It never switches a branch, installs hooks, or edits files. `--no-github` skips the GitHub lookup behind `remote-url`.
 
+### clean
+
+Lists the local branches whose work is already on the remote's default branch, the linked worktrees those branches are checked out in, and leftover folders under `.worktrees/` that git no longer has registered. It removes nothing unless you pass `--apply`.
+
+A branch counts as done when its tip is on the default branch, when its whole diff is already there (a squash merge), or when it sits exactly at the default branch and its upstream was deleted. A branch that only lost its upstream but holds unmerged commits is kept, and so is a branch at the default branch that still tracks a live upstream, since a branch created a moment ago looks the same.
+
+It never deletes:
+
+- the default branch, `main`, `dev`, `test`, or the checked-out branch;
+- a branch with an open pull request;
+- a worktree with uncommitted changes, or the branch checked out in it (a `node_modules` symlink, which worktrees often carry, does not count as a change);
+- a leftover folder that git can still read and that has uncommitted changes or names a branch with an open pull request;
+- anything at all in a repository whose open pull requests could not be listed. That list comes from `gh pr list` for the repository named in `origin`, and without it a merged branch and an unmerged one look the same.
+
+`git branch -D` is used for done branches, because a squash-merged branch is never an ancestor of the default branch.
+
+### exec
+
+```bash
+orchard exec -- git log -1 --oneline
+orchard exec --repo api,web -- npm outdated
+orchard exec --jobs 4 --json -- sh -c 'git status --short | wc -l'
+```
+
+Runs the command after `--` in each repository folder, without a shell, and prints each repository's output under a `==> name (status)` header. Pass a shell yourself (`sh -c '...'`, or `cmd /c` for a Windows batch file such as `npm.cmd`) when the command needs one. It runs one repository at a time, printing as each finishes, unless `--jobs` asks for more; then the output is printed in repository order once all are done. The exit code is 1 when the command failed in any repository.
+
 ### Exit codes
 
-`0` when everything is fine, `1` when a repository failed (`status`, `sync`) or `doctor` found a warning, and `2` for a usage or setup error.
+`0` when everything is fine, `1` when a repository failed (`status`, `sync`, `clean`), `doctor` found a warning, or the command exited non-zero in a repository (`exec`), and `2` for a usage or setup error.
 
 ## Configuration
 

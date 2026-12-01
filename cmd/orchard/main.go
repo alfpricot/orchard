@@ -14,8 +14,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alfpricot/orchard/internal/cleaner"
 	"github.com/alfpricot/orchard/internal/config"
 	"github.com/alfpricot/orchard/internal/doctor"
+	"github.com/alfpricot/orchard/internal/execer"
 	"github.com/alfpricot/orchard/internal/gitx"
 	"github.com/alfpricot/orchard/internal/pool"
 	"github.com/alfpricot/orchard/internal/report"
@@ -44,17 +46,24 @@ Commands:
   sync      fetch, then fast-forward each local default branch (never switches branches)
   doctor    find stale remote URLs, a stale origin/HEAD, merged or orphaned
             checkouts, uninstalled hooks, and missing npm registry scopes
+  clean     list local branches and worktrees whose work is already on the
+            default branch; --apply removes them
+  exec      run a command in each repository: orchard exec [flags] -- CMD ARGS...
   version   print the version
 
-Flags shared by status, sync, and doctor:
+Flags shared by status, sync, doctor, clean, and exec:
   --root DIR    workspace folder (default: the current folder, or its parent
                 when the current folder is itself a repository)
   --repo NAME   only this repository; repeat or comma-separate for more
   --jobs N      repositories to work on at once
   --json        print JSON instead of a table
 
+exec runs one repository at a time unless --jobs is given, so output appears
+as each repository finishes.
+
 Exit codes: 0 when everything is fine, 1 when a repository failed (status,
-sync) or doctor found a warning, 2 for a usage or setup error.
+sync, clean), doctor found a warning, or a command exited non-zero (exec),
+2 for a usage or setup error.
 `
 
 func main() {
@@ -97,7 +106,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "version", "--version":
 		sayln(stdout, "orchard", resolveVersion())
 		return exitOK
-	case "status", "sync", "doctor":
+	case "status", "sync", "doctor", "clean", "exec":
 	default:
 		say(stderr, "orchard: unknown command %q\n\n%s", cmd, usage)
 		return exitUsage
@@ -114,18 +123,25 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	dryRun := fs.Bool("dry-run", false, "sync: decide and report, but move nothing")
 	fix := fs.Bool("fix", false, "doctor: apply the metadata fixes (remote URL, origin/HEAD)")
 	noGitHub := fs.Bool("no-github", false, "doctor: skip the GitHub lookup behind the remote-url check")
+	apply := fs.Bool("apply", false, "clean: remove what the plan lists (without it, clean only reports)")
 	if err := fs.Parse(rest); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return exitOK
 		}
 		return exitUsage
 	}
-	if fs.NArg() > 0 {
-		say(stderr, "orchard %s: unexpected argument %q\n", cmd, fs.Arg(0))
+	argv := fs.Args()
+	if cmd == "exec" && len(argv) == 0 {
+		say(stderr, "orchard exec: name a command after --, for example: orchard exec -- git status --short\n")
+		return exitUsage
+	}
+	if cmd != "exec" && len(argv) > 0 {
+		say(stderr, "orchard %s: unexpected argument %q\n", cmd, argv[0])
 		return exitUsage
 	}
 	if flagSetFor(fs, "offline") && cmd != "status" || flagSetFor(fs, "dry-run") && cmd != "sync" ||
-		(flagSetFor(fs, "fix") || flagSetFor(fs, "no-github")) && cmd != "doctor" {
+		(flagSetFor(fs, "fix") || flagSetFor(fs, "no-github")) && cmd != "doctor" ||
+		flagSetFor(fs, "apply") && cmd != "clean" {
 		say(stderr, "orchard %s: a flag given does not apply to this command\n", cmd)
 		return exitUsage
 	}
@@ -155,7 +171,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return exitUsage
 	}
 	jobs := c.jobs
-	if jobs == 0 {
+	if jobs == 0 && cmd != "exec" {
 		jobs = cfg.Jobs
 	}
 
@@ -178,6 +194,20 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 			failed = failed || r.Outcome == syncer.Failed
 		}
 		return finish(stderr, c.json, stdout, results, func() error { return report.Sync(stdout, results, *dryRun) }, failed)
+	case "clean":
+		results := pool.Map(repos, jobs, func(r workspace.Repo) cleaner.Result {
+			return cleaner.Clean(ctx, r, cleaner.Options{Apply: *apply, OpenPRs: cleaner.GHOpenPRs})
+		})
+		failed := false
+		for _, r := range results {
+			failed = failed || r.Error != ""
+			for _, a := range r.Actions {
+				failed = failed || a.Error != ""
+			}
+		}
+		return finish(stderr, c.json, stdout, results, func() error { return report.Clean(stdout, results, *apply) }, failed)
+	case "exec":
+		return runExec(ctx, repos, argv, c, stdout, stderr)
 	default: // doctor
 		opts := doctor.Options{NpmScopes: cfg.NpmScopes, Fix: *fix}
 		if !*noGitHub {
@@ -194,6 +224,44 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		return finish(stderr, c.json, stdout, reports, func() error { return report.Doctor(stdout, reports) }, warned)
 	}
+}
+
+// runExec runs argv in every repository. With one job it prints each
+// repository's output as soon as that repository finishes; with more it
+// prints them in repository order once all are done.
+func runExec(ctx context.Context, repos []workspace.Repo, argv []string, c common, stdout, stderr io.Writer) int {
+	jobs := max(c.jobs, 1)
+	var results []execer.Result
+	if jobs == 1 && !c.json {
+		for _, r := range repos {
+			res := execer.Run(ctx, r, argv)
+			if err := report.ExecOne(stdout, res); err != nil {
+				sayln(stderr, "orchard:", err)
+				return exitUsage
+			}
+			results = append(results, res)
+		}
+	} else {
+		results = pool.Map(repos, jobs, func(r workspace.Repo) execer.Result {
+			return execer.Run(ctx, r, argv)
+		})
+		if !c.json {
+			for _, res := range results {
+				if err := report.ExecOne(stdout, res); err != nil {
+					sayln(stderr, "orchard:", err)
+					return exitUsage
+				}
+			}
+		}
+	}
+	failed := false
+	for _, r := range results {
+		failed = failed || r.ExitCode != 0
+	}
+	if c.json {
+		return finish(stderr, true, stdout, results, nil, failed)
+	}
+	return finish(stderr, false, stdout, results, func() error { return report.ExecSummary(stdout, results) }, failed)
 }
 
 func finish(stderr io.Writer, asJSON bool, stdout io.Writer, v any, table func() error, problems bool) int {

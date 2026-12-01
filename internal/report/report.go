@@ -8,7 +8,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/alfpricot/orchard/internal/cleaner"
 	"github.com/alfpricot/orchard/internal/doctor"
+	"github.com/alfpricot/orchard/internal/execer"
 	"github.com/alfpricot/orchard/internal/status"
 	"github.com/alfpricot/orchard/internal/syncer"
 )
@@ -118,6 +120,81 @@ func Doctor(w io.Writer, reports []doctor.Report) error {
 		}
 	}
 	ew.printf("\n%d repositories checked: %d warnings, %d notes, %d fixed\n", len(reports), warn, info, fixed)
+	return ew.err
+}
+
+// Clean prints each repository's plan or result, then a summary.
+func Clean(w io.Writer, results []cleaner.Result, applied bool) error {
+	ew := &errWriter{w: w}
+	counts := map[string]int{}
+	for _, r := range results {
+		if len(r.Actions) == 0 && r.Warning == "" && r.Error == "" {
+			continue
+		}
+		ew.printf("%s\n", r.Repo)
+		if r.Error != "" {
+			ew.printf("  failed: %s\n", r.Error)
+		}
+		if r.Warning != "" {
+			ew.printf("  warning: %s\n", r.Warning)
+		}
+		for _, a := range r.Actions {
+			counts[a.Kind]++
+			verb := map[string]string{
+				cleaner.DeleteBranch:   "delete branch",
+				cleaner.RemoveWorktree: "remove worktree",
+				cleaner.PurgeOrphan:    "purge leftover",
+				cleaner.Keep:           "keep",
+			}[a.Kind]
+			ew.printf("  %-15s  %s (%s)\n", verb, a.Target, a.Reason)
+			if a.Error != "" {
+				ew.printf("  %-15s  failed: %s\n", "", a.Error)
+			}
+		}
+	}
+	prefix := "plan only, nothing removed (run with --apply to remove): "
+	if applied {
+		prefix = ""
+	}
+	ew.printf("\n%s%d branches, %d worktrees, %d leftover folders; %d kept\n", prefix,
+		counts[cleaner.DeleteBranch], counts[cleaner.RemoveWorktree], counts[cleaner.PurgeOrphan], counts[cleaner.Keep])
+	return ew.err
+}
+
+// ExecOne prints one repository's command output under a header.
+func ExecOne(w io.Writer, r execer.Result) error {
+	ew := &errWriter{w: w}
+	status := "ok"
+	switch {
+	case r.Error != "":
+		status = "could not start: " + r.Error
+	case r.ExitCode != 0:
+		status = fmt.Sprintf("exit %d", r.ExitCode)
+	}
+	ew.printf("==> %s (%s)\n", r.Repo, status)
+	if r.Output != "" {
+		ew.printf("%s", r.Output)
+		if !strings.HasSuffix(r.Output, "\n") {
+			ew.printf("\n")
+		}
+	}
+	return ew.err
+}
+
+// ExecSummary prints the count of repositories whose command failed.
+func ExecSummary(w io.Writer, results []execer.Result) error {
+	var failed []string
+	for _, r := range results {
+		if r.ExitCode != 0 {
+			failed = append(failed, r.Repo)
+		}
+	}
+	ew := &errWriter{w: w}
+	if len(failed) == 0 {
+		ew.printf("\n%d repositories, all succeeded\n", len(results))
+	} else {
+		ew.printf("\n%d repositories, %d failed: %s\n", len(results), len(failed), strings.Join(failed, ", "))
+	}
 	return ew.err
 }
 
