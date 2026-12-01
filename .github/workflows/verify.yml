@@ -1,0 +1,61 @@
+# orchard — verify
+#
+# The full gate on every pull request: formatting, vet, module tidiness,
+# staticcheck, errcheck, govulncheck, race-enabled tests, a build, and a
+# Windows cross-build. The tests build real git remotes and clones in temp
+# folders, so they need only git, which the runner image ships.
+# Target: under 5 minutes.
+
+name: verify
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: verify-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: gofmt
+        run: test -z "$(gofmt -l cmd internal)" || { gofmt -l cmd internal; exit 1; }
+
+      - name: go vet
+        run: go vet ./...
+
+      - name: go mod tidy -diff
+        run: go mod tidy -diff
+
+      - name: staticcheck
+        run: go tool staticcheck ./...
+
+      - name: errcheck
+        run: go tool errcheck -ignoretests ./...
+
+      - name: govulncheck
+        run: go tool govulncheck ./...
+
+      - name: test -race
+        run: go test -race ./... -count=1
+
+      - name: build
+        run: go build ./...
+
+      - name: build for Windows
+        run: GOOS=windows GOARCH=amd64 go build -o /dev/null ./cmd/orchard

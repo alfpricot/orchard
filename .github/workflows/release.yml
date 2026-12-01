@@ -1,0 +1,96 @@
+# orchard — release
+#
+# A promotion that lands on main cuts the release with gala: plan, write the
+# changelog, commit (skip-ci marker in the body), annotate, push atomically,
+# fast-forward dev, and create the GitHub Release. publish = false in
+# .gala.toml, so there is no registry step; the steps after it attach a
+# Linux and a Windows binary, built from the tag's own source, to the
+# release. Go cross-compiles, so both come from this one Linux runner.
+#
+# Every run checks the latest release tag reachable from HEAD, and uploads
+# whichever binaries that release is still missing. So an upload that fails
+# after the tag is pushed is finished by the next run on main: a dispatch, or
+# the next promotion if it releases nothing.
+#
+# The pushes go over the RELEASE_DEPLOY_KEY deploy key: the repository's
+# rulesets block direct pushes to main and dev and creating v* tags, and on a
+# personal-account repository a deploy key is the bypass actor available to a
+# workflow. Deploy-key pushes do trigger workflows, so the skip-ci marker in
+# the release commit body is what keeps the release commit from re-running
+# this workflow.
+
+name: release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    # Creating the GitHub Release and uploading its assets through
+    # GITHUB_TOKEN needs write access; the git pushes use the deploy key.
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (gala reads tags and history)
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
+
+      - name: Set up Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Configure git identity
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Release
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: go tool gala release
+
+      - name: Find the latest release tag
+        id: tag
+        run: echo "tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)" >> "$GITHUB_OUTPUT"
+
+      - name: Attach binaries
+        if: steps.tag.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -eu
+          have="$(gh release view "$TAG" --json assets --jq '.assets[].name' || true)"
+          src="$RUNNER_TEMP/release-src"
+          git worktree add --detach "$src" "$TAG"
+          out="$RUNNER_TEMP/dist"
+          mkdir -p "$out"
+          for target in linux/amd64 windows/amd64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            ext=""
+            [ "$os" = windows ] && ext=".exe"
+            name="orchard-${TAG}-${os}-${arch}${ext}"
+            if printf '%s\n' "$have" | grep -qx "$name"; then
+              echo "$name is already attached; skipping"
+              continue
+            fi
+            (cd "$src" && CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" \
+              go build -trimpath -ldflags "-s -w -X main.version=${TAG}" -o "$out/$name" ./cmd/orchard)
+            gh release upload "$TAG" "$out/$name"
+          done
