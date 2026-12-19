@@ -16,7 +16,7 @@ Prebuilt Linux and Windows binaries are attached to each [GitHub Release](https:
 
 - `git` 2.40 or newer
 - `gh` (optional), signed in, for `doctor`'s remote-URL check
-- Go 1.27.4 or newer, only to build from source
+- Go 1.27.5 or newer, only to build from source
 
 ## Usage
 

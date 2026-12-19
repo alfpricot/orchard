@@ -14,7 +14,7 @@ go build ./...
 just run status --root ..
 ```
 
-You'll need Go 1.27.4 or newer (see `go.mod`), `git`, and [`just`](https://github.com/casey/just). The dev tools (staticcheck, errcheck, govulncheck, gala) are pinned in `go.mod` and run through `go tool`.
+You'll need Go 1.27.5 or newer (see `go.mod`), `git`, and [`just`](https://github.com/casey/just). The dev tools (staticcheck, errcheck, govulncheck, gala) are pinned in `go.mod` and run through `go tool`.
 
 ## Checking your work
 
